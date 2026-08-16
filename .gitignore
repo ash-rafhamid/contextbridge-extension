@@ -1,0 +1,19 @@
+# Chrome packaging and signing artifacts
+*.crx
+*.pem
+*.zip
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Test output
+coverage/
+tmp/

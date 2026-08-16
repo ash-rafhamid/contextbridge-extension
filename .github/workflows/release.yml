@@ -1,0 +1,31 @@
+name: Build Chrome release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check JavaScript syntax
+        shell: bash
+        run: find content popup utils -name '*.js' -print0 | xargs -0 -n1 node --check
+      - name: Build Chrome Web Store ZIP
+        shell: bash
+        run: |
+          mkdir release
+          zip -r "release/contextbridge-${GITHUB_REF_NAME}.zip" manifest.json popup content utils icons README.md PRIVACY.md \
+            -x 'icons/*.svg'
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${GITHUB_REF_NAME}" release/*.zip --generate-notes --title "ContextBridge ${GITHUB_REF_NAME}"

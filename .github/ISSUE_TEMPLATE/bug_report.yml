@@ -1,0 +1,36 @@
+name: Bug report
+description: Report a reproducible ContextBridge problem using only redacted examples.
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Do not include private conversations, credentials, cookies, tokens, API keys, or personal information."
+  - type: dropdown
+    id: platform
+    attributes:
+      label: AI platform
+      options: [ChatGPT, Claude, Google Gemini, DeepSeek, Grok, Perplexity, Unsupported website]
+    validations:
+      required: true
+  - type: input
+    id: chrome
+    attributes:
+      label: Chrome version
+      placeholder: "Example: 140.0.7339.41"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Include the visible error and a minimal redacted example.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      placeholder: "1. Open…\n2. Click…\n3. See…"
+    validations:
+      required: true

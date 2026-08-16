@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ContextBridge</title><link rel="stylesheet" href="popup.css"></head>
+<body>
+  <main>
+    <header><div class="brand"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 21v-4a11 11 0 0 1 22 0v4M9 21v-4a7 7 0 0 1 14 0v4" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M4 21h7M21 21h7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg><div><h1>ContextBridge</h1><p id="platform">Detecting current site…</p></div></div></header>
+    <section class="details"><div><span>Conversation</span><strong id="title">—</strong></div><div><span>Format</span><select id="format" aria-label="Export format"><option value="md">Markdown (.md)</option><option value="json">JSON (.json)</option><option value="txt">Plain text (.txt)</option></select></div></section>
+    <button id="extract" class="primary">Extract conversation</button>
+    <p id="status" class="status" role="status">Open a supported conversation, then extract it.</p>
+    <section id="controls" class="hidden"><div class="summary"><span id="counts">0 messages</span><span id="tokens">~0 tokens (estimate)</span></div><div class="selection-actions"><button id="all">Select all</button><button id="none">Clear all</button><label>Start at <select id="startAt" aria-label="First message to export"></select></label></div><div id="messageList" class="message-list" aria-label="Message selection"></div><label class="preview-label" for="preview">Preview</label><textarea id="preview" readonly spellcheck="false"></textarea><div class="actions"><button id="copy" disabled>Copy</button><button id="download" class="primary" disabled>Download</button></div></section>
+    <p id="privacy" class="privacy">Processed locally in your browser. Nothing is uploaded.</p>
+  </main>
+  <script src="../utils/sanitizer.js"></script><script src="../utils/filename.js"></script><script src="../utils/markdownConverter.js"></script><script src="../utils/exporters.js"></script><script src="popup.js"></script>
+</body></html>

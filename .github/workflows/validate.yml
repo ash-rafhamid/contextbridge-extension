@@ -1,0 +1,33 @@
+name: Validate extension
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate manifest
+        run: node -e "const m=require('./manifest.json'); if(m.manifest_version!==3) throw new Error('Manifest V3 required'); if(m.description.length>132) throw new Error('Description too long')"
+      - name: Check JavaScript syntax
+        shell: bash
+        run: find content popup utils -name '*.js' -print0 | xargs -0 -n1 node --check
+      - name: Check required assets
+        shell: bash
+        run: test -f icons/icon16.png && test -f icons/icon48.png && test -f icons/icon128.png && test -f popup/popup.html
+      - name: Reject network-capable code
+        shell: bash
+        run: |
+          if grep -RInE 'fetch[[:space:]]*\(|XMLHttpRequest|WebSocket|sendBeacon|https?://' content popup utils --include='*.js'; then
+            echo 'Unexpected network-capable code found.'
+            exit 1
+          fi
