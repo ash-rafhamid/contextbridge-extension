@@ -1,7 +1,45 @@
 (() => {
   'use strict';
 
-  const EXCLUDED = 'button, [role="button"], nav, aside, form, textarea, input, [contenteditable="true"], [aria-hidden="true"], .sr-only, .visually-hidden, [data-testid*="copy"], [data-testid*="feedback"], [data-testid*="share"]';
+  const EXCLUDED = 'button, [role="button"], nav, aside, form, textarea, input, [contenteditable="true"], [aria-hidden="true"], .sr-only, .visually-hidden, [data-testid*="copy"], [data-testid*="feedback"], [data-testid*="share"], [data-markdown-copy="exclude"], [class*="turn-action-controls"], [data-saveai-injected], [data-wxt-shadow-root]';
+
+  /** Traverses light DOM and open shadow roots to match selectors across web components. */
+  function queryAllDeep(selector, root = document) {
+    const matches = [];
+    const seen = new Set();
+    const visit = (scope) => {
+      if (!scope?.querySelectorAll) return;
+      scope.querySelectorAll(selector).forEach((el) => {
+        if (!seen.has(el)) { seen.add(el); matches.push(el); }
+      });
+      scope.querySelectorAll('*').forEach((el) => {
+        if (el.shadowRoot) visit(el.shadowRoot);
+      });
+    };
+    visit(root);
+    return matches;
+  }
+
+  /** Returns top-level nodes for the first non-empty selector tier, avoiding nested duplicate matches. */
+  function firstMatchingTier(tiers, root = document, { deep = false } = {}) {
+    for (const selector of tiers) {
+      const found = deep ? queryAllDeep(selector, root) : Array.from(root.querySelectorAll(selector));
+      if (found.length) {
+        const foundSet = new Set(found);
+        return found.filter((el) => {
+          let parent = el.parentElement || el.getRootNode?.()?.host || null;
+          while (parent) {
+            if (foundSet.has(parent)) return false;
+            parent = parent.parentElement || parent.getRootNode?.()?.host || null;
+          }
+          return true;
+        });
+      }
+    }
+    return [];
+  }
+
+  globalThis.ContextBridgeDOM = { queryAllDeep, firstMatchingTier };
 
   function cleanText(value) {
     return (value || '').replace(/\u00a0/g, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
@@ -16,13 +54,18 @@
     const tag = node.tagName.toLowerCase();
     if (node.matches(EXCLUDED)) return '';
     if (tag === 'pre') {
-      const code = cleanText(node.querySelector('code')?.textContent || node.textContent);
+      const codeEl = node.querySelector('code');
+      const code = cleanText(codeEl?.textContent || node.textContent);
       if (!code) return '';
-      const language = (node.querySelector('code')?.className.match(/(?:language-|lang-)([\w+-]+)/) || [])[1] || '';
+      const className = typeof codeEl?.className === 'string' ? codeEl.className : '';
+      const language = (className.match(/(?:language-|lang-)([\w+-]+)/) || [])[1] || '';
       const fence = code.includes('```') ? '````' : '```';
       return `\n\n${fence}${language}\n${code}\n${fence}\n\n`;
     }
-    const children = () => Array.from(node.childNodes).map(nodeToMarkdown).join('');
+    const children = () => {
+      const childList = node.shadowRoot ? node.shadowRoot.childNodes : node.childNodes;
+      return Array.from(childList).map(nodeToMarkdown).join('');
+    };
     const content = children();
     if (/^h[1-6]$/.test(tag)) return `\n\n${'#'.repeat(Number(tag[1]))} ${cleanText(content)}\n\n`;
     if (tag === 'p' || tag === 'div' || tag === 'section') return content ? `\n\n${content}\n\n` : '';
@@ -31,7 +74,7 @@
     if (tag === 'em' || tag === 'i') return `*${cleanText(content)}*`;
     if (tag === 'code') return `\`${cleanText(content).replace(/`/g, '\\`')}\``;
     if (tag === 'a') {
-      const href = node.href;
+      const href = typeof node.href === 'string' ? node.href : (node.getAttribute('href') || '');
       const label = cleanText(content) || href;
       return href && !href.startsWith('javascript:') ? `[${label}](${href})` : label;
     }
@@ -51,6 +94,10 @@
   }
 
   function normalizeContent(node) {
+    const hasShadow = Boolean(node.shadowRoot || Array.from(node.querySelectorAll('*')).some((el) => el.shadowRoot));
+    if (hasShadow) {
+      return cleanText(nodeToMarkdown(node));
+    }
     const clone = node.cloneNode(true);
     clone.querySelectorAll(EXCLUDED).forEach((element) => element.remove());
     const markdown = cleanText(nodeToMarkdown(clone));
@@ -68,39 +115,174 @@
     return title || 'Untitled conversation';
   }
 
-  function likelyHasUnloadedMessages() {
-    const scroller = Array.from(document.querySelectorAll('main, [role="main"], [class*="scroll"]')).find((element) => element.scrollHeight > element.clientHeight + 80);
-    return Boolean(scroller && scroller.scrollTop > 32);
+  function findScrollContainer(sampleNode) {
+    let current = sampleNode?.parentElement || null;
+    while (current && current !== document.documentElement) {
+      if (current.scrollHeight > current.clientHeight + 40) {
+        const overflowY = getComputedStyle(current).overflowY;
+        if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') return current;
+      }
+      current = current.parentElement;
+    }
+    const candidates = Array.from(document.querySelectorAll('[data-app-shell-main-content-layout], [data-mcp-app-scroll-host], main, [role="main"], [class*="scroll"]'));
+    const match = candidates.find((el) => el.scrollHeight > el.clientHeight + 40);
+    if (match) return match;
+    const root = document.scrollingElement;
+    return root && root.scrollHeight > root.clientHeight + 40 ? root : null;
   }
 
-  function extractOnce() {
+  function likelyHasUnloadedMessages(scroller) {
+    const target = scroller || findScrollContainer();
+    const hasEmptyVirtualizedResponse = Boolean(
+      document.querySelector('[data-virtualized-turn]') &&
+      Array.from(document.querySelectorAll('[data-response-body]')).some((el) => !el.textContent?.trim())
+    );
+    return Boolean((target && target.scrollTop > 32) || hasEmptyVirtualizedResponse);
+  }
+
+  function collectSnapshot(adapter) {
+    const virtualTurns = Array.from(document.querySelectorAll('[data-virtualized-turn]'));
+    const turnIndexMap = new Map(virtualTurns.map((el, i) => [el, i]));
+    const seen = new Set();
+    const acceptedNodes = [];
+    const items = [];
+    Array.from(adapter.getCandidates()).forEach((node) => {
+      try {
+        const role = adapter.getRole(node);
+        const content = normalizeContent(node);
+        const normalized = content.replace(/\s+/g, ' ').trim();
+        if (!content || content.length < 1) return;
+        const turnEl = virtualTurns.length ? node.closest('[data-virtualized-turn]') : null;
+        const turnIndex = turnEl && turnIndexMap.has(turnEl) ? turnIndexMap.get(turnEl) : null;
+        const rawId = adapter.getId(node);
+        const id = rawId || `message-${turnIndex !== null ? `t${turnIndex}-` : ''}${hash(`${role}:${content}`)}`;
+        const duplicateKey = `${id}|${role}|${normalized}`;
+        if (seen.has(duplicateKey)) return;
+        if (acceptedNodes.some((item) => item.role === role && item.content === normalized && (item.node.contains(node) || node.contains(item.node)))) return;
+        seen.add(duplicateKey);
+        acceptedNodes.push({ node, role, content: normalized });
+        const stableKey = rawId
+          ? `id:${rawId}:${role}`
+          : (turnIndex !== null ? `turn:${turnIndex}:${role}:${hash(normalized)}` : `text:${role}:${normalized}`);
+        items.push({
+          id,
+          stableKey,
+          role: ['user', 'assistant', 'system'].includes(role) ? role : 'unknown',
+          content,
+          normalized,
+          turnIndex
+        });
+      } catch (error) { console.debug('ContextBridge skipped a message candidate', error); }
+    });
+    return items;
+  }
+
+  function hasVisibleEmptyResponse(scroller) {
+    if (!document.querySelector('[data-virtualized-turn]')) return false;
+    const rect = scroller === document.scrollingElement
+      ? { top: 0, bottom: window.innerHeight }
+      : scroller.getBoundingClientRect();
+    return Array.from(document.querySelectorAll('[data-response-body]')).some((el) => {
+      if (el.textContent?.trim()) return false;
+      const box = el.getBoundingClientRect();
+      return box.bottom >= rect.top - 200 && box.top <= rect.bottom + 200;
+    });
+  }
+
+  function delay(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function scrollToInstant(scroller, top) {
+    if (typeof scroller.scrollTo === 'function') {
+      try { scroller.scrollTo({ top, behavior: 'instant' }); return; } catch (_) {}
+    }
+    scroller.scrollTop = top;
+  }
+
+  async function extractAcrossScroll(adapter, scroller) {
+    const collected = new Map();
+    const merge = (items) => {
+      items.forEach((item) => {
+        const existing = collected.get(item.stableKey);
+        if (!existing) {
+          collected.set(item.stableKey, { ...item, seenOrder: collected.size });
+        } else {
+          if (item.content.length > existing.content.length) {
+            existing.content = item.content;
+            existing.normalized = item.normalized;
+          }
+          if (existing.turnIndex === null && item.turnIndex !== null) existing.turnIndex = item.turnIndex;
+        }
+      });
+    };
+
+    merge(collectSnapshot(adapter));
+
+    const hasVirtualTurns = Boolean(document.querySelector('[data-virtualized-turn]'));
+    const needsSweep = Boolean(
+      scroller &&
+      scroller.scrollHeight > scroller.clientHeight + 40 &&
+      (hasVirtualTurns || scroller.scrollTop > 32 || scroller.scrollHeight > scroller.clientHeight * 1.35)
+    );
+
+    if (!needsSweep) {
+      return {
+        items: Array.from(collected.values()),
+        mayHaveUnloadedMessages: likelyHasUnloadedMessages(scroller)
+      };
+    }
+
+    const originalTop = scroller.scrollTop;
+    let hitCap = false;
+    try {
+      const baseStep = Math.max(320, Math.floor(scroller.clientHeight * 0.65));
+      const initialMax = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      const maxSteps = 45;
+      const step = initialMax / baseStep > maxSteps ? Math.ceil(initialMax / maxSteps) : baseStep;
+      let y = 0;
+      let steps = 0;
+
+      while (true) {
+        const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        const targetY = Math.min(y, maxScroll);
+        scrollToInstant(scroller, targetY);
+        await delay(110);
+        for (let wait = 0; wait < 3 && hasVisibleEmptyResponse(scroller); wait += 1) {
+          await delay(80);
+        }
+        merge(collectSnapshot(adapter));
+        steps += 1;
+        if (targetY >= maxScroll) break;
+        if (steps >= maxSteps) { hitCap = true; break; }
+        y += step;
+      }
+    } finally {
+      scrollToInstant(scroller, originalTop);
+    }
+
+    const ordered = Array.from(collected.values()).sort((a, b) => {
+      const aTurn = a.turnIndex ?? Number.MAX_SAFE_INTEGER;
+      const bTurn = b.turnIndex ?? Number.MAX_SAFE_INTEGER;
+      if (aTurn !== bTurn) return aTurn - bTurn;
+      return a.seenOrder - b.seenOrder;
+    });
+
+    return { items: ordered, mayHaveUnloadedMessages: hitCap };
+  }
+
+  async function extractOnce() {
     const platform = globalThis.ContextBridgePlatformDetector.detectPlatform();
     if (!platform) return { ok: false, error: 'ContextBridge does not currently support this website.' };
     const adapter = globalThis.ContextBridgeExtractors?.[platform.key];
     if (!adapter) return { ok: false, error: 'The extractor for this website is not available. Reload the extension and try again.' };
-    const seen = new Set();
-    const acceptedNodes = [];
-    const messages = [];
-    Array.from(adapter.getCandidates()).forEach((node, index) => {
-      try {
-        const role = adapter.getRole(node);
-        const content = normalizeContent(node);
-        // Role plus full normalized content protects genuine repeated messages at
-        // different positions while removing nested desktop/accessibility copies.
-        const id = adapter.getId(node) || `message-${index}-${hash(`${role}:${content}`)}`;
-        const normalized = content.replace(/\s+/g, ' ').trim();
-        const duplicateKey = `${id}|${role}|${normalized}`;
-        if (!content || content.length < 1 || seen.has(duplicateKey)) return;
-        // A semantic article can wrap the same message marker. Treat exactly equal
-        // nested content as a duplicate, while retaining identical messages that
-        // occur separately in the conversation.
-        if (acceptedNodes.some((item) => item.role === role && item.content === normalized && (item.node.contains(node) || node.contains(item.node)))) return;
-        seen.add(duplicateKey);
-        acceptedNodes.push({ node, role, content: normalized });
-        messages.push({ id, role: ['user', 'assistant', 'system'].includes(role) ? role : 'unknown', content, timestamp: null });
-      } catch (error) { console.debug('ContextBridge skipped a message candidate', error); }
-    });
-    if (!messages.length) return { ok: false, error: 'ContextBridge could not find any conversation messages. Open a conversation, wait for it to load, and try again.' };
+
+    const initialCandidates = Array.from(adapter.getCandidates());
+    const scroller = findScrollContainer(initialCandidates[0] || document.querySelector('[data-virtualized-turn]'));
+    const { items, mayHaveUnloadedMessages } = await extractAcrossScroll(adapter, scroller);
+
+    if (!items.length) return { ok: false, error: 'ContextBridge could not find any conversation messages. Open a conversation, wait for it to load, and try again.' };
+    const messages = items.map(({ id, role, content }) => ({ id, role, content, timestamp: null }));
     return {
       ok: true,
       conversation: {
@@ -110,7 +292,7 @@
         messageCount: messages.length,
         messages
       },
-      mayHaveUnloadedMessages: likelyHasUnloadedMessages()
+      mayHaveUnloadedMessages
     };
   }
 
@@ -119,11 +301,11 @@
    * @returns {Promise<object>} extraction result or a friendly error result
    */
   async function extractWithRetries() {
-    let result = extractOnce();
-    for (const delay of [300, 700]) {
+    let result = await extractOnce();
+    for (const delayMs of [300, 700]) {
       if (result.ok) break;
-      await new Promise((resolve) => setTimeout(resolve, delay));
-      result = extractOnce();
+      await delay(delayMs);
+      result = await extractOnce();
     }
     return result;
   }

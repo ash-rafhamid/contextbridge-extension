@@ -106,11 +106,19 @@
   (async () => {
     try {
       [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      const hostname = new URL(activeTab.url).hostname;
-      const names = { 'chatgpt.com': 'ChatGPT', 'chat.openai.com': 'ChatGPT', 'claude.ai': 'Claude', 'gemini.google.com': 'Google Gemini', 'deepseek.com': 'DeepSeek', 'chat.deepseek.com': 'DeepSeek', 'grok.com': 'Grok', 'x.com': 'Grok', 'perplexity.ai': 'Perplexity' };
-      ui.platform.textContent = names[hostname] || 'Unsupported website';
+      const hostname = new URL(activeTab.url).hostname.toLowerCase();
+      const platforms = [
+        { name: 'ChatGPT', hosts: ['chatgpt.com', 'chat.openai.com'] },
+        { name: 'Claude', hosts: ['claude.ai'] },
+        { name: 'Google Gemini', hosts: ['gemini.google.com'] },
+        { name: 'DeepSeek', hosts: ['deepseek.com', 'chat.deepseek.com'] },
+        { name: 'Grok', hosts: ['grok.com', 'x.com'] },
+        { name: 'Perplexity', hosts: ['perplexity.ai'] }
+      ];
+      const matched = platforms.find((p) => p.hosts.some((d) => hostname === d || hostname.endsWith(`.${d}`)));
+      ui.platform.textContent = matched ? matched.name : 'Unsupported website';
       ui.title.textContent = activeTab.title || '—';
-      if (!names[hostname]) setStatus('ContextBridge does not currently support this website.', 'error');
+      if (!matched) setStatus('ContextBridge does not currently support this website.', 'error');
     } catch (error) { setStatus('Could not access the active tab. Open a supported conversation and try again.', 'error'); }
   })();
 })();
